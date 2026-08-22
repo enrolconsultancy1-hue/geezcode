@@ -1,0 +1,29 @@
+[project]
+name = "geezcode"
+version = "0.1.0"
+description = "geezcodE — Architect-First IDE: idea → blueprint → production-ready code"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["server/tests"]
+# Deterministic, repo-local temp root: avoids %TEMP%/pytest-of-* ACL problems on
+# Windows and keeps CI self-contained. Wiped automatically each run.
+addopts = "--basetemp=.pytest-tmp/run -q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["frontend", "workspace", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B"]
+ignore = [
+    "E501",  # long lines in prompt/template strings are intentional
+    "B008",  # FastAPI dependency-injection pattern uses function calls in defaults
+    "B023",  # on_token/on_line closures are consumed within the same loop iteration by design
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Template literals inside scaffold files are data, not code style concerns.
+"server/engines/scaffold.py" = ["F401", "E712", "E402"]
+"server/tests/*" = ["B011", "E402"]

@@ -1,0 +1,14 @@
+# Runtime (pinned for reproducible installs; bump deliberately)
+fastapi==0.115.14
+uvicorn[standard]==0.34.0
+pydantic==2.12.5
+httpx==0.28.1
+websockets==17.0.1
+cryptography>=44.0,<51
+
+# Dev / self-QA
+pytest==8.4.1
+pytest-asyncio>=0.24
+
+# Lint / format
+ruff==0.14.9
