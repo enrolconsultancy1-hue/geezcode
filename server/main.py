@@ -18,6 +18,7 @@ from .engines import orchestrator
 from .logging_setup import setup_logging
 from .models import (
     ActivityEvent,
+    ArchitectPayload,
     BuildPayload,
     CreateProjectPayload,
     EntryPayload,
