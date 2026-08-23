@@ -120,3 +120,43 @@ class CommandResult(BaseModel):
     stdout: str = ""
     stderr: str = ""
     code: int | None = None
+
+
+# ---------- request bodies (route-boundary validation -> automatic 422s) ----------
+
+class CreateProjectPayload(BaseModel):
+    name: Optional[str] = None
+    businessIdea: Optional[dict] = None
+
+
+class UpdateIdeaPayload(BusinessIdea):
+    pass
+
+
+class SettingsPayload(BaseModel):
+    profiles: Optional[List[dict]] = None
+    active_profile: Optional[str] = None
+    autopilot: Optional[bool] = None
+
+
+class BuildPayload(BaseModel):
+    profile_id: Optional[str] = None
+    ask_timeout: Optional[float] = None
+
+
+class ArchitectPayload(BaseModel):
+    background: bool = False
+
+
+class FileWritePayload(BaseModel):
+    path: str
+    content: str = ""
+
+
+class EntryPayload(BaseModel):
+    path: str
+    type: str = "file"
+
+
+class RunCommandPayload(BaseModel):
+    command: str = ""

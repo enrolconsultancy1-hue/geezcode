@@ -108,11 +108,6 @@ def do_login(email: str, password: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def do_logout(user_id: str) -> None:
-    # In a real app, invalidate session
-    pass
-
-
 def _list_users() -> List[Dict[str, Any]]:
     users = []
     for p in USERS_DIR.glob("*.json"):
@@ -484,7 +479,8 @@ def register_auth_routes(app, prefix="/api/auth"):
         else:
             login_user(existing, response)
 
-        return {"ok": True, "user": {k: v for k, v in existing or user.items() if k != "password_hash"}}
+        account = existing or user
+        return {"ok": True, "user": {k: v for k, v in account.items() if k != "password_hash"}}
 
     @app.get(f"{prefix}/github/login")
     async def github_login():
@@ -537,7 +533,7 @@ def register_auth_routes(app, prefix="/api/auth"):
 # ═══════════════════════════════════════════════════════════════
 
 __all__ = [
-    "do_signup", "do_login", "do_logout", "_list_users", "get_current_user",
+    "do_signup", "do_login", "_list_users", "get_current_user",
     "list_users",
     "get_google_oauth_url", "exchange_google_code",
     "get_github_oauth_url", "exchange_github_code",

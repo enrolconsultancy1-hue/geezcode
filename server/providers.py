@@ -249,7 +249,7 @@ class Provider:
 
     async def _google_stream(self, uri, key, model, system, user, max_tokens, temperature, on_token, on_done) -> str:
         import httpx
-        url = f"{uri}/models/{model}:streamGenerateContent?alt=sse&key={key}"
+        url = f"{uri}/models/{model}:streamGenerateContent?alt=sse"
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -258,7 +258,8 @@ class Provider:
         buf = []
         try:
             async with httpx.AsyncClient(timeout=600.0) as client:
-                async with client.stream("POST", url, headers={"Content-Type": "application/json"}, json=body) as r:
+                # Key goes in the x-goog-api-key header, never in the URL (which leaks into logs).
+                async with client.stream("POST", url, headers={"Content-Type": "application/json", "x-goog-api-key": key}, json=body) as r:
                     if r.status_code >= 400:
                         text = (await r.aread()).decode("utf-8", errors="replace")
                         raise ProviderError(f"HTTP {r.status_code}: {text[:500]}")
@@ -346,14 +347,14 @@ class Provider:
 
     # ---------- Google Gemini ----------
     def _google(self, uri, key, model, system, user, max_tokens, temperature) -> str:
-        url = f"{uri}/models/{model}:generateContent?key={key}"
+        url = f"{uri}/models/{model}:generateContent"
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
         }
         try:
-            r = httpx.post(url, headers={"Content-Type": "application/json"}, json=body, timeout=600.0)
+            r = httpx.post(url, headers={"Content-Type": "application/json", "x-goog-api-key": key}, json=body, timeout=600.0)
         except httpx.HTTPError as e:
             raise ProviderError(f"Request failed: {e}") from e
         if r.status_code >= 400:

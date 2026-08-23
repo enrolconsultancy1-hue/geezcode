@@ -17,6 +17,12 @@ VERSION = "0.1.0"
 BRAND_NAME = "geezcodE"
 BRAND_TAGLINE = "Architect · Build · Ship"
 
+# The IDE executes arbitrary shell commands on the host machine by design (integrated
+# terminal, quality engine). It therefore binds to loopback and REJECTS non-local
+# requests unless the operator explicitly opts in with GEEZCODE_EXPOSED=1 — and even
+# then it should sit behind an authenticating reverse proxy.
+ALLOW_REMOTE = os.environ.get("GEEZCODE_EXPOSED", "").strip() == "1"
+
 DEFAULT_SETTINGS = {
     "provider": {
         "active_profile": "openrouter",

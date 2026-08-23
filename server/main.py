@@ -12,11 +12,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, storage, workspace
-from .config import BRAND_NAME, FRONTEND_DIST, VERSION
+from . import auth, security, storage, workspace
+from .config import ALLOW_REMOTE, BRAND_NAME, FRONTEND_DIST, VERSION
 from .engines import orchestrator
 from .logging_setup import setup_logging
-from .models import ActivityEvent, PipelineEvent
+from .models import (
+    ActivityEvent,
+    BuildPayload,
+    CreateProjectPayload,
+    EntryPayload,
+    FileWritePayload,
+    PipelineEvent,
+    RunCommandPayload,
+    SettingsPayload,
+    UpdateIdeaPayload,
+)
 from .providers import NoProviderError, Provider, ProviderError
 
 setup_logging()
@@ -32,6 +42,11 @@ async def lifespan(app: FastAPI):
             logger.info("reconciled %d interrupted pipeline(s) from previous run", n)
     except Exception as e:
         logger.warning("pipeline reconciliation skipped: %s", e)
+    if ALLOW_REMOTE:
+        logger.warning(
+            "GEEZCODE_EXPOSED=1 — the IDE is accepting remote connections. "
+            "It executes shell commands on this host; put an authenticating proxy in front of it."
+        )
     yield
 
 
@@ -51,6 +66,25 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def loopback_guard(request, call_next):
+    """The IDE executes arbitrary shell commands on the host by design (terminal,
+    quality engine). Unless the operator sets GEEZCODE_EXPOSED=1, refuse anything
+    that did not originate from this machine."""
+    if not ALLOW_REMOTE:
+        client_host = request.client.host if request.client else ""
+        # TestClient uses "testclient" as its host; loopback names otherwise.
+        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient", "testserver"):
+            logger.warning("rejected non-local request from %s", client_host)
+            return JSONResponse(
+                {"ok": False, "message": "geezcodE only accepts local connections. "
+                 "Set GEEZCODE_EXPOSED=1 and use an authenticating proxy to expose it."},
+                status_code=403,
+            )
+    response = await call_next(request)
+    return response
 
 
 @app.middleware("http")
@@ -84,6 +118,12 @@ _active_terms: dict[int, subprocess.Popen] = {}
 API_KEY_MASK = "••••••••"
 
 
+def _uid() -> str:
+    """Current user id (or 'anon') — rate-limit bucket key."""
+    user = auth.get_active_user()
+    return user["id"] if user else "anon"
+
+
 def _mask_profiles(profiles: list[dict]) -> list[dict]:
     """Return provider profiles with api_key masked; never ships a live key."""
     out = []
@@ -114,24 +154,24 @@ async def get_settings():
 
 
 @app.post("/api/settings")
-async def post_settings(payload: dict):
+async def post_settings(payload: SettingsPayload):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
     s = storage.load_settings(user_id=user_id)
     existing = {p.get("id"): (p.get("api_key") or "") for p in s.profiles}
-    if "profiles" in payload and isinstance(payload["profiles"], list):
+    if payload.profiles is not None:
         clean = []
-        for p in payload["profiles"]:
+        for p in payload.profiles:
             item = dict(p)
             key = item.get("api_key") or ""
             if not key or key == API_KEY_MASK or key.startswith("•"):
                 item["api_key"] = existing.get(item.get("id"), "")
             clean.append(item)
         s.profiles = clean
-    if "active_profile" in payload:
-        s.active_profile = payload["active_profile"]
-    if "autopilot" in payload:
-        s.autopilot = bool(payload["autopilot"])
+    if payload.active_profile is not None:
+        s.active_profile = payload.active_profile
+    if payload.autopilot is not None:
+        s.autopilot = bool(payload.autopilot)
     storage.save_settings(s, user_id=user_id)
     masked = _mask_profiles(s.profiles)
     return {"ok": True, "settings": {**s.model_dump(), "profiles": masked}}
@@ -139,6 +179,8 @@ async def post_settings(payload: dict):
 
 @app.post("/api/settings/test")
 async def test_provider(payload: dict):
+    if security.rate_limit_hit(f"ptest:{_uid()}", count=15):
+        raise HTTPException(429, "Too many provider tests — try again in a minute.")
     from .models import ProviderProfile
 
     try:
@@ -189,11 +231,11 @@ async def list_projects():
 
 
 @app.post("/api/projects")
-async def create_project(payload: dict):
+async def create_project(payload: CreateProjectPayload):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
-    name = payload.get("name") or "Untitled Project"
-    idea = payload.get("businessIdea") or {}
+    name = payload.name or "Untitled Project"
+    idea = payload.businessIdea or {}
     proj = storage.create_project(name, idea, user_id=user_id)
     proj = storage.get_project(proj.slug, user_id=user_id)
     return {"project": proj.model_dump()}
@@ -212,14 +254,13 @@ async def get_project(slug: str):
 
 
 @app.post("/api/projects/{slug}/idea")
-async def update_idea(slug: str, payload: dict):
+async def update_idea(slug: str, payload: UpdateIdeaPayload):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
-    from .models import BusinessIdea
-    proj.businessIdea = BusinessIdea(**payload)
+    proj.businessIdea = payload
     proj.status = "idea"
     proj.blueprint = None
     proj.pipeline = {}
@@ -273,13 +314,15 @@ async def import_project(payload: dict):
 
 
 @app.post("/api/projects/{slug}/architect")
-async def run_architect(slug: str, payload: dict | None = None):
+async def run_architect(slug: str, payload: ArchitectPayload | None = None):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
+    if security.rate_limit_hit(f"architect:{user_id or 'anon'}", count=10):
+        raise HTTPException(429, "Too many architect runs — try again in a minute.")
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
-    if (payload or {}).get("background"):
+    if payload and payload.background:
         # Real-time mode: run the Architect in the background and stream tokens /
         # progress over /ws/pipeline/{slug}. The UI watches for stage completion.
         if orchestrator.is_running(slug, user_id):
@@ -364,9 +407,11 @@ async def update_blueprint(slug: str, payload: dict):
 
 
 @app.post("/api/projects/{slug}/build")
-async def start_build(slug: str, payload: dict | None = None):
+async def start_build(slug: str, payload: BuildPayload | None = None):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
+    if security.rate_limit_hit(f"build:{user_id or 'anon'}", count=6):
+        raise HTTPException(429, "Too many build starts — wait a minute before retrying.")
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
@@ -374,12 +419,8 @@ async def start_build(slug: str, payload: dict | None = None):
         raise HTTPException(400, "Run the Architect Engine first — a blueprint is required before building.")
     if orchestrator.is_running(slug, user_id):
         raise HTTPException(409, "Pipeline already running for this project — wait for it to finish.")
-    profile_id = (payload or {}).get("profile_id")
-    ask_timeout = (payload or {}).get("ask_timeout") or 90
-    try:
-        ask_timeout = max(5.0, float(ask_timeout))
-    except (TypeError, ValueError):
-        ask_timeout = 90.0
+    profile_id = payload.profile_id if payload else None
+    ask_timeout = max(5.0, float(payload.ask_timeout)) if (payload and payload.ask_timeout) else 90.0
     # Persisted Autopilot preference: run the whole pipeline without approval gates.
     try:
         autopilot = bool(storage.load_settings(user_id=user_id).autopilot)
@@ -425,50 +466,52 @@ async def read_file(slug: str, path: str):
 
 
 @app.put("/api/projects/{slug}/file")
-async def write_file(slug: str, payload: dict):
+async def write_file(slug: str, payload: FileWritePayload):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
     try:
-        p = workspace.write_file(Path(proj.workspacePath), payload["path"], payload.get("content", ""))
+        p = workspace.write_file(Path(proj.workspacePath), payload.path, payload.content)
         return {"ok": True, "path": str(p.relative_to(Path(proj.workspacePath)))}
     except (PermissionError, KeyError) as e:
         raise HTTPException(400, str(e)) from e
 
 
 @app.post("/api/projects/{slug}/entry")
-async def create_entry(slug: str, payload: dict):
+async def create_entry(slug: str, payload: EntryPayload):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
-    workspace.create_entry(Path(proj.workspacePath), payload["path"], payload.get("type", "file"))
+    workspace.create_entry(Path(proj.workspacePath), payload.path, payload.type)
     return {"ok": True}
 
 
 @app.post("/api/projects/{slug}/delete")
-async def delete_entry(slug: str, payload: dict):
+async def delete_entry(slug: str, payload: EntryPayload):
     user = auth.get_active_user()
     user_id = user["id"] if user else None
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
-    workspace.delete_entry(Path(proj.workspacePath), payload["path"])
+    workspace.delete_entry(Path(proj.workspacePath), payload.path)
     return {"ok": True}
 
 
 @app.post("/api/projects/{slug}/run")
-async def run_command(slug: str, payload: dict):
+async def run_command(slug: str, payload: RunCommandPayload):
     """Run a command in the project workspace synchronously (returns when finished)."""
     user = auth.get_active_user()
     user_id = user["id"] if user else None
+    if security.rate_limit_hit(f"run:{user_id or 'anon'}:{slug}", count=20):
+        raise HTTPException(429, "Too many command runs — slow down.")
     proj = storage.get_project(slug, user_id=user_id)
     if not proj:
         raise HTTPException(404, "Project not found")
-    result = await workspace.run_command(Path(proj.workspacePath), payload.get("command", ""))
+    result = await workspace.run_command(Path(proj.workspacePath), payload.command)
     return result.model_dump()
 
 
