@@ -5,7 +5,7 @@ from pathlib import Path
 
 # Point the app at a throwaway home BEFORE any server module import so no
 # test touches the real data/workspace dirs.
-_test_home = Path(tempfile.mkdtemp(prefix="geezcode-test-"))
+_test_home = Path(tempfile.mkdtemp(prefix="geezcode-test-")).resolve()
 os.environ["GEEZCODE_HOME"] = str(_test_home)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

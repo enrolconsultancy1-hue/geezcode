@@ -17,6 +17,7 @@ IGNORE_EXT = {".pyc", ".pyo", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", "
 def safe_resolve(base: Path, rel: str) -> Path | None:
     """Resolve a relative path inside workspace, rejecting traversal escapes."""
     base = base.resolve()
+    rel = rel.replace("\\", "/")
     p = (base / rel).resolve()
     if not (p == base or base in p.parents):
         return None
